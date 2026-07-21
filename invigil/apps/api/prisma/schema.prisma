@@ -1,0 +1,578 @@
+// Invigil Enterprise — PostgreSQL Schema
+// Online Assessment & AI Proctoring (NOT LMS)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  TRAINER
+  INVIGILATOR
+  CANDIDATE
+  EVALUATOR
+  OBSERVER
+}
+
+enum QuestionType {
+  MCQ
+  MULTI_SELECT
+  TRUE_FALSE
+  FILL_BLANK
+  ESSAY
+  NUMERICAL
+  CODING
+  SQL
+  MATCHING
+  DRAG_DROP
+  CASE_STUDY
+  AUDIO
+  VIDEO
+  SIMULATION
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+  EXPERT
+}
+
+enum SessionStatus {
+  DRAFT
+  SCHEDULED
+  LIVE
+  CLOSED
+  ARCHIVED
+}
+
+enum AttemptStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  PAUSED
+  SUBMITTED
+  TERMINATED
+  DISQUALIFIED
+}
+
+enum ProctorSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum ResultStatus {
+  PENDING
+  PUBLISHED
+  WITHHELD
+}
+
+model Organization {
+  id            String   @id @default(uuid())
+  name          String
+  slug          String   @unique
+  logoUrl       String?
+  primaryColor  String   @default("#0E9F8E")
+  customDomain  String?
+  licenseTier   String   @default("enterprise")
+  retentionDays Int      @default(90)
+  ipAllowlist   String[] @default([])
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  users        User[]
+  departments  Department[]
+  batches      Batch[]
+  assessments  Assessment[]
+  sessions     AssessmentSession[]
+  questionBank QuestionBankItem[]
+  webhooks     Webhook[]
+  auditLogs    AuditLog[]
+}
+
+model User {
+  id             String    @id @default(uuid())
+  organizationId String?
+  email          String
+  passwordHash   String?
+  name           String
+  role           Role      @default(CANDIDATE)
+  googleId       String?
+  phone          String?
+  avatarUrl      String?
+  isActive       Boolean   @default(true)
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization? @relation(fields: [organizationId], references: [id])
+  department   Department?   @relation(fields: [departmentId], references: [id])
+  departmentId String?
+  batch        Batch?        @relation(fields: [batchId], references: [id])
+  batchId      String?
+
+  enrollments   Enrollment[]
+  attempts      Attempt[]
+  identityVerifications IdentityVerification[] @relation("IdentitySubject")
+  identityReviews       IdentityVerification[] @relation("IdentityReviewer")
+  environmentScans      EnvironmentScan[]
+  refreshTokens RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  auditLogs     AuditLog[]
+  notifications Notification[]
+  notificationPreferences NotificationPreference[]
+  gradingTasks  GradingTask[]  @relation("Grader")
+
+  @@unique([organizationId, email])
+  @@index([organizationId, role])
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenHash String
+  family    String
+  expiresAt DateTime
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tokenHash])
+  @@index([family])
+}
+
+model PasswordResetToken {
+  id        String    @id
+  userId    String
+  tokenHash String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Department {
+  id             String @id @default(uuid())
+  organizationId String
+  name           String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  users          User[]
+  batches        Batch[]
+}
+
+model Batch {
+  id             String @id @default(uuid())
+  organizationId String
+  departmentId   String?
+  name           String
+  code           String?
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  department     Department?  @relation(fields: [departmentId], references: [id])
+  users          User[]
+}
+
+model QuestionBankItem {
+  id             String       @id @default(uuid())
+  organizationId String
+  type           QuestionType
+  prompt         String       @db.Text
+  options        Json?
+  correctAnswer  Json?
+  points         Float        @default(1)
+  negativeMarks  Float        @default(0)
+  partialMarks   Boolean      @default(false)
+  difficulty     Difficulty   @default(MEDIUM)
+  skill          String?
+  topic          String?
+  tags           String[]     @default([])
+  language       String       @default("en")
+  codeTemplate   String?      @db.Text
+  testCases      Json?
+  sqlSchema      String?      @db.Text
+  mediaUrl       String?
+  createdById    String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  poolItems    QuestionPoolItem[]
+  questions    Question[]
+}
+
+model Assessment {
+  id              String   @id @default(uuid())
+  organizationId  String
+  title           String
+  description     String?  @db.Text
+  durationMins    Int      @default(60)
+  passingScore    Float?
+  shuffleQuestions Boolean @default(true)
+  shuffleOptions  Boolean  @default(true)
+  negativeMarking Float    @default(0)
+  adaptiveEnabled Boolean  @default(false)
+  practiceMode    Boolean  @default(false)
+  maxAttempts     Int      @default(1)
+  proctoringLevel String   @default("high")
+  lockdownRules   Json?
+  languages       String[] @default(["en"])
+  published       Boolean  @default(false)
+  createdById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organization Organization        @relation(fields: [organizationId], references: [id])
+  sections     AssessmentSection[]
+  pools        QuestionPool[]
+  sessions     AssessmentSession[]
+  questions    Question[]
+}
+
+model AssessmentSection {
+  id           String @id @default(uuid())
+  assessmentId String
+  title        String
+  durationMins Int?
+  orderIndex   Int    @default(0)
+  instructions String? @db.Text
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  questions  Question[]
+}
+
+model QuestionPool {
+  id           String @id @default(uuid())
+  assessmentId String
+  name         String
+  pickCount    Int    @default(5)
+
+  assessment Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  items      QuestionPoolItem[]
+}
+
+model QuestionPoolItem {
+  id         String @id @default(uuid())
+  poolId     String
+  bankItemId String
+
+  pool     QuestionPool     @relation(fields: [poolId], references: [id], onDelete: Cascade)
+  bankItem QuestionBankItem @relation(fields: [bankItemId], references: [id])
+}
+
+model Question {
+  id            String       @id @default(uuid())
+  assessmentId  String
+  sectionId     String?
+  bankItemId    String?
+  type          QuestionType
+  prompt        String       @db.Text
+  options       Json?
+  correctAnswer Json?
+  points        Float        @default(1)
+  negativeMarks Float        @default(0)
+  orderIndex    Int          @default(0)
+  optionMap     Json?
+
+  assessment Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  section    AssessmentSection? @relation(fields: [sectionId], references: [id])
+  bankItem   QuestionBankItem?  @relation(fields: [bankItemId], references: [id])
+  answers    Answer[]
+  gradingTasks GradingTask[]
+}
+
+model AssessmentSession {
+  id              String        @id @default(uuid())
+  organizationId  String
+  assessmentId    String
+  title           String
+  startsAt        DateTime
+  endsAt          DateTime
+  timezone        String        @default("UTC")
+  capacity        Int           @default(1000)
+  concurrentLimit Int           @default(1000)
+  status          SessionStatus @default(SCHEDULED)
+  releaseResults  String        @default("reviewed")
+  proctorRatio    String        @default("1:30")
+  waitingRoomEnabled Boolean    @default(true)
+  requirePrecheck Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  assessment   Assessment   @relation(fields: [assessmentId], references: [id])
+  enrollments  Enrollment[]
+  attempts     Attempt[]
+  identityVerifications IdentityVerification[]
+  environmentScans      EnvironmentScan[]
+}
+
+model IdentityVerification {
+  id             String    @id @default(uuid())
+  userId         String
+  sessionId      String
+  status         String    @default("PENDING")
+  selfiePath     String
+  idDocumentPath String
+  reviewedById   String?
+  reviewedAt     DateTime?
+  rejectionReason String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user       User              @relation("IdentitySubject", fields: [userId], references: [id], onDelete: Cascade)
+  reviewer   User?             @relation("IdentityReviewer", fields: [reviewedById], references: [id])
+  session    AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([userId, sessionId, status])
+  @@index([status, createdAt])
+}
+
+model EnvironmentScan {
+  id        String   @id @default(uuid())
+  userId    String
+  sessionId String
+  status    String   @default("COMPLETED")
+  frontPath String
+  leftPath  String
+  rightPath String
+  deskPath  String
+  createdAt DateTime @default(now())
+
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([userId, sessionId, createdAt])
+}
+
+model Enrollment {
+  id          String   @id @default(uuid())
+  sessionId   String
+  candidateId String
+  status      String   @default("invited")
+  invitedAt   DateTime @default(now())
+  slotLabel   String?
+  admittedAt  DateTime?
+  precheckPassed Boolean @default(false)
+  precheckAt  DateTime?
+  precheckDetails Json?
+  extraTimeMinutes Int @default(0)
+  extraTimePercent Float @default(0)
+  breaksAllowed Boolean @default(false)
+  cameraExempt  Boolean @default(false)
+
+  session   AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  candidate User              @relation(fields: [candidateId], references: [id])
+
+  @@unique([sessionId, candidateId])
+}
+
+model Attempt {
+  id                String        @id @default(uuid())
+  sessionId         String
+  candidateId       String
+  status            AttemptStatus @default(NOT_STARTED)
+  startedAt         DateTime?
+  endsAt            DateTime?
+  submittedAt       DateTime?
+  integrityScore    Float         @default(100)
+  cheatingScore     Float         @default(0)
+  identityVerified  Boolean       @default(false)
+  environmentScanned Boolean      @default(false)
+  currentSection    Int           @default(0)
+  optionMaps        Json?
+  proctorMessage    String?
+  invigilatorWarnings Int           @default(0)
+  broadcastWarningUsed Boolean      @default(false)
+  ipAddress         String?
+  deviceFingerprint String?
+
+  session   AssessmentSession @relation(fields: [sessionId], references: [id])
+  candidate User              @relation(fields: [candidateId], references: [id])
+  answers   Answer[]
+  events    ProctorEvent[]
+  recordings Recording[]
+  result    Result?
+
+  @@index([sessionId, status])
+  @@index([candidateId])
+}
+
+model Answer {
+  id         String   @id @default(uuid())
+  attemptId  String
+  questionId String
+  value      Json?
+  score      Float?
+  feedback   String?  @db.Text
+  gradedAt   DateTime?
+  savedAt    DateTime @default(now())
+
+  attempt  Attempt  @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question Question @relation(fields: [questionId], references: [id])
+
+  @@unique([attemptId, questionId])
+}
+
+model ProctorEvent {
+  id         String          @id @default(uuid())
+  attemptId  String
+  type       String
+  severity   ProctorSeverity
+  reason     String
+  detail     String?
+  evidenceUrl String?
+  evidenceMeta Json?
+  audioEvidenceUrl String?
+  aiScore    Float?
+  disputed   Boolean         @default(false)
+  dismissed  Boolean         @default(false)
+  createdAt  DateTime        @default(now())
+
+  attempt Attempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  appeals Appeal[]
+
+  @@index([attemptId, createdAt])
+}
+
+model Appeal {
+  id        String   @id @default(uuid())
+  eventId   String
+  note      String   @db.Text
+  status    String   @default("open")
+  resolution String?
+  createdAt DateTime @default(now())
+  resolvedAt DateTime?
+
+  event ProctorEvent @relation(fields: [eventId], references: [id])
+}
+
+model Recording {
+  id        String   @id @default(uuid())
+  attemptId String
+  type      String
+  url       String
+  duration  Int?
+  createdAt DateTime @default(now())
+
+  attempt Attempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+}
+
+model Result {
+  id          String       @id @default(uuid())
+  attemptId   String       @unique
+  autoScore   Float?
+  manualScore Float?
+  totalScore  Float?
+  maxScore    Float?
+  percentile  Float?
+  rank        Int?
+  status      ResultStatus @default(PENDING)
+  publishedAt DateTime?
+  certificateUrl String?
+
+  attempt      Attempt       @relation(fields: [attemptId], references: [id])
+  gradingTasks GradingTask[]
+}
+
+model GradingTask {
+  id         String   @id @default(uuid())
+  resultId   String
+  questionId String
+  graderId   String?
+  score      Float?
+  rubric     Json?
+  feedback   String?  @db.Text
+  status     String   @default("pending")
+  gradedAt   DateTime?
+
+  result   Result   @relation(fields: [resultId], references: [id])
+  question Question @relation(fields: [questionId], references: [id])
+  grader   User?    @relation("Grader", fields: [graderId], references: [id])
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  type      String
+  message   String
+  meta      Json?
+  read      Boolean  @default(false)
+  channel   String   @default("in_app")
+  sentAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+}
+
+model NotificationPreference {
+  id        String   @id @default(uuid())
+  userId    String
+  category  String
+  email     Boolean  @default(true)
+  inApp     Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, category])
+  @@index([userId])
+}
+
+model Webhook {
+  id             String   @id @default(uuid())
+  organizationId String
+  url            String
+  secret         String
+  events         String[]
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  organization Organization      @relation(fields: [organizationId], references: [id])
+  deliveries   WebhookDelivery[]
+}
+
+model WebhookDelivery {
+  id         String   @id @default(uuid())
+  webhookId  String
+  event      String
+  payload    Json
+  status     String   @default("queued")
+  httpStatus Int?
+  createdAt  DateTime @default(now())
+
+  webhook Webhook @relation(fields: [webhookId], references: [id])
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String?
+  actorId        String?
+  action         String
+  entity         String
+  entityId       String?
+  detail         String?
+  ipAddress      String?
+  createdAt      DateTime @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id])
+  actor        User?         @relation(fields: [actorId], references: [id])
+
+  @@index([organizationId, createdAt])
+}
+
+model OtpCode {
+  id        String   @id @default(uuid())
+  email     String
+  code      String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([email, code])
+}

@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Setup environment files
+        run: node scripts/setup-env.mjs
+      - run: npm ci
+      - run: npm run prisma:generate -w @invigil/api
+      - run: npm run build -w @invigil/api
+        env:
+          DATABASE_URL: postgresql://invigil:invigil@localhost:5432/invigil
+          JWT_SECRET: ci-secret
+      - run: npm run build -w @invigil/web
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+          NEXT_PUBLIC_WS_URL: http://localhost:4000
+
+  api-integration:
+    name: API integration (Ubuntu)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: invigil
+          POSTGRES_PASSWORD: invigil
+          POSTGRES_DB: invigil
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: node scripts/setup-env.mjs
+      - run: npm ci
+      - run: npm run prisma:generate -w @invigil/api
+      - run: npm run build -w @invigil/api
+        env:
+          DATABASE_URL: postgresql://invigil:invigil@localhost:5432/invigil
+          JWT_SECRET: ci-secret
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t invigil/api:latest ./apps/api
+      - name: Build Web image
+        run: docker build -t invigil/web:latest ./apps/web
