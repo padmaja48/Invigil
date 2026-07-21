@@ -1,0 +1,39 @@
+{
+  "name": "invigil-enterprise",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20",
+    "npm": ">=10"
+  },
+  "scripts": {
+    "predev": "node scripts/setup-env.mjs",
+    "setup": "node scripts/check-prereqs.mjs && node scripts/setup-env.mjs && npm install",
+    "setup:db": "npm run db:generate && npm run db:push && npm run db:seed",
+    "setup:full": "npm run setup && npm run dev:infra && npm run setup:db",
+    "dev": "concurrently -n api,web -c cyan,green \"npm run dev -w @invigil/api\" \"npm run dev -w @invigil/web\"",
+    "dev:infra": "node scripts/docker-compose.mjs up -d postgres redis minio meilisearch",
+    "dev:infra:down": "node scripts/docker-compose.mjs down",
+    "dev:infra:logs": "node scripts/docker-compose.mjs logs -f postgres redis",
+    "build": "npm run build -w @invigil/api && npm run build -w @invigil/web",
+    "start": "concurrently -n api,web -c cyan,green \"npm run start -w @invigil/api\" \"npm run start -w @invigil/web\"",
+    "db:generate": "npm run prisma:generate -w @invigil/api",
+    "db:push": "npm run prisma:push -w @invigil/api",
+    "db:migrate": "npm run prisma:migrate -w @invigil/api",
+    "db:seed": "npm run prisma:seed -w @invigil/api",
+    "db:studio": "npm run prisma:studio -w @invigil/api",
+    "docker:up": "node scripts/docker-compose.mjs up --build",
+    "docker:down": "node scripts/docker-compose.mjs down",
+    "check": "node scripts/check-prereqs.mjs",
+    "lint": "npm run lint -w @invigil/api && npm run lint -w @invigil/web",
+    "test": "npm run test -w @invigil/api",
+    "smoke": "node scripts/smoke-test.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

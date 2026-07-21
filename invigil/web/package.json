@@ -1,0 +1,13 @@
+{
+  "name": "invigil-web",
+  "version": "0.1.0",
+  "description": "Invigil — online proctored exam platform. Web service (SPA + API proxy).",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
