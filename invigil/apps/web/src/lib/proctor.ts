@@ -58,6 +58,17 @@ export class ProctorEngine {
   private tfModel: { estimateFaces: (input: HTMLVideoElement) => Promise<{ keypoints?: { x: number; y: number; name?: string }[] }[]> } | null = null;
   private cocoModel: CocoDetector | null = null;
   private audioRecording = false;
+  private lastLoggedAt: Record<string, number> = {};
+  private flushTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly COOLDOWN_MS: Record<string, number> = {
+    phone_detected: 20000,
+    face_absent: 15000,
+    multi_face: 15000,
+    gaze_away: 15000,
+    audio_anomaly: 20000,
+    tab_switch: 8000,
+    window_blur: 8000,
+  };
 
   constructor(attemptId: string, token: string, opts: ProctorOptions = {}) {
     this.attemptId = attemptId;
@@ -67,10 +78,24 @@ export class ProctorEngine {
     this.onFlag = opts.onFlag || (() => {});
   }
 
+  getStream() {
+    return this.stream;
+  }
+
+  /** Bind (or re-bind) the preview video element after it mounts. */
+  async attachVideo(videoEl: HTMLVideoElement) {
+    this.videoEl = videoEl;
+    if (!this.stream) return;
+    videoEl.srcObject = this.stream;
+    await videoEl.play().catch(() => {});
+  }
+
   async start(videoEl?: HTMLVideoElement) {
     this.running = true;
     this.videoEl = videoEl || null;
     this.bindConnectivity();
+    if (this.flushTimer) clearInterval(this.flushTimer);
+    this.flushTimer = setInterval(() => void this.flushOfflineQueue(), 5000);
 
     if (this.level !== 'low') {
       try {
@@ -82,10 +107,10 @@ export class ProctorEngine {
           videoEl.srcObject = this.stream;
           await videoEl.play().catch(() => {});
         }
-        this.startFaceWatch(videoEl);
-        this.startGazeProxy(videoEl);
-        void this.loadTensorFlowFaceModel(videoEl);
-        void this.loadObjectDetection(videoEl);
+        this.startFaceWatch();
+        this.startGazeProxy();
+        void this.loadTensorFlowFaceModel();
+        void this.loadObjectDetection();
         if (this.stream.getAudioTracks().length) this.startAudioWatch();
       } catch {
         await this.log('no_camera', 'Camera permission denied or unavailable');
@@ -100,6 +125,7 @@ export class ProctorEngine {
   stop() {
     this.running = false;
     this.handlers.forEach(({ target, type, fn }) => target.removeEventListener(type, fn));
+    this.handlers = [];
     this.stream?.getTracks().forEach((t) => t.stop());
     if (this.videoEl) {
       this.videoEl.srcObject = null;
@@ -111,8 +137,17 @@ export class ProctorEngine {
     if (this.audioTimer) clearInterval(this.audioTimer);
     if (this.tfTimer) clearInterval(this.tfTimer);
     if (this.objectTimer) clearInterval(this.objectTimer);
+    if (this.flushTimer) clearInterval(this.flushTimer);
+    this.faceTimer = null;
+    this.gazeTimer = null;
+    this.audioTimer = null;
+    this.tfTimer = null;
+    this.objectTimer = null;
+    this.flushTimer = null;
     this.audioCtx?.close().catch(() => {});
+    this.audioCtx = null;
     this.restoreDisplayMedia?.();
+    this.restoreDisplayMedia = null;
   }
 
   private bindConnectivity() {
@@ -184,16 +219,17 @@ export class ProctorEngine {
     if (hints.length >= 2) void this.logWithSnapshot('vm_detected', `VM indicators: ${hints.join(', ')}`, 'VM DETECTED');
   }
 
-  private startFaceWatch(videoEl?: HTMLVideoElement) {
-    if (window.FaceDetector && videoEl) {
+  private startFaceWatch() {
+    if (window.FaceDetector) {
       let detector: FaceDetectorLike;
       try {
         detector = new window.FaceDetector({ fastMode: true });
       } catch {
-        return this.startCanvasFaceWatch(videoEl);
+        return this.startCanvasFaceWatch();
       }
       let absentTicks = 0;
       this.faceTimer = setInterval(async () => {
+        const videoEl = this.videoEl;
         if (!this.running || !videoEl || videoEl.readyState < 2) return;
         try {
           const faces = await detector.detect(videoEl);
@@ -222,13 +258,14 @@ export class ProctorEngine {
       }, 3000);
       return;
     }
-    if (videoEl) this.startCanvasFaceWatch(videoEl);
+    this.startCanvasFaceWatch();
   }
 
-  private startCanvasFaceWatch(videoEl: HTMLVideoElement) {
+  private startCanvasFaceWatch() {
     let absentTicks = 0;
     this.faceTimer = setInterval(() => {
-      if (!this.running || videoEl.readyState < 2) return;
+      const videoEl = this.videoEl;
+      if (!this.running || !videoEl || videoEl.readyState < 2) return;
       const score = this.skinToneScore(videoEl);
       if (score < 0.08) {
         absentTicks++;
@@ -263,8 +300,7 @@ export class ProctorEngine {
     return total ? skin / total : 0;
   }
 
-  private async loadTensorFlowFaceModel(videoEl?: HTMLVideoElement) {
-    if (!videoEl) return;
+  private async loadTensorFlowFaceModel() {
     try {
       const tf = await import('@tensorflow/tfjs');
       await import('@tensorflow/tfjs-backend-webgl');
@@ -278,7 +314,8 @@ export class ProctorEngine {
       });
       let awayTicks = 0;
       this.tfTimer = setInterval(async () => {
-        if (!this.running || !this.tfModel || videoEl.readyState < 2) return;
+        const videoEl = this.videoEl;
+        if (!this.running || !this.tfModel || !videoEl || videoEl.readyState < 2) return;
         try {
           const faces = await this.tfModel.estimateFaces(videoEl);
           if (faces.length === 0) return;
@@ -306,13 +343,14 @@ export class ProctorEngine {
     }
   }
 
-  private async loadObjectDetection(videoEl?: HTMLVideoElement) {
-    if (!videoEl || this.level !== 'high') return;
+  private async loadObjectDetection() {
+    if (this.level !== 'high') return;
     try {
       const coco = await import('@tensorflow-models/coco-ssd');
       this.cocoModel = await coco.load();
       this.objectTimer = setInterval(async () => {
-        if (!this.running || !this.cocoModel || videoEl.readyState < 2) return;
+        const videoEl = this.videoEl;
+        if (!this.running || !this.cocoModel || !videoEl || videoEl.readyState < 2) return;
         try {
           const predictions = await this.cocoModel.detect(videoEl, 8);
           const phones = predictions.filter((p) =>
@@ -337,8 +375,8 @@ export class ProctorEngine {
     }
   }
 
-  private startGazeProxy(videoEl?: HTMLVideoElement) {
-    if (!window.FaceDetector || !videoEl) return;
+  private startGazeProxy() {
+    if (!window.FaceDetector) return;
     let detector: FaceDetectorLike;
     try {
       detector = new window.FaceDetector({ fastMode: true });
@@ -347,7 +385,8 @@ export class ProctorEngine {
     }
     let awayTicks = 0;
     this.gazeTimer = setInterval(async () => {
-      if (!this.running || videoEl.readyState < 2) return;
+      const videoEl = this.videoEl;
+      if (!this.running || !videoEl || videoEl.readyState < 2) return;
       try {
         const faces = await detector.detect(videoEl);
         if (faces.length === 1) {
@@ -358,6 +397,7 @@ export class ProctorEngine {
             awayTicks++;
             if (awayTicks >= 4) {
               void this.nudgeThenFlag('gaze_away', 'Gaze appears diverted from screen', 'GAZE AWAY DETECTED', [faceBoxesFromDetector(faces)[0]]);
+              awayTicks = 0;
             }
           } else {
             awayTicks = 0;
@@ -450,6 +490,11 @@ export class ProctorEngine {
     audioEvidence?: string,
     prebuiltImage?: string,
   ) {
+    const cooldown = this.COOLDOWN_MS[type] ?? 5000;
+    const last = this.lastLoggedAt[type] || 0;
+    if (Date.now() - last < cooldown) return;
+    this.lastLoggedAt[type] = Date.now();
+
     this.onFlag(type, detail || type);
     const evidence = this.buildEvidence(this.videoEl, boxes, banner || type.replace(/_/g, ' ').toUpperCase(), type, prebuiltImage);
     const evidenceMeta = this.buildMeta(type, boxes, banner);

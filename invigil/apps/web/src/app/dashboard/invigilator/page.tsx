@@ -91,7 +91,12 @@ export default function InvigilatorPage() {
     queryKey: ['proctor-events', sessionId],
     queryFn: () => api.proctorSessionEvents(token!, sessionId!),
     enabled: !!token && !!sessionId,
+    refetchInterval: 4000,
   });
+
+  useEffect(() => {
+    setAlerts([]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (!sessionEvents.length) return;

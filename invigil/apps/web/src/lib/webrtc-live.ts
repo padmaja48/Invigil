@@ -62,6 +62,7 @@ export class LiveWebRtcPublisher {
     this.cleanupFns = [];
     this.pc?.close();
     this.pc = null;
+    this.stream = null;
   }
 
   private async startOffer(viewerId: string) {

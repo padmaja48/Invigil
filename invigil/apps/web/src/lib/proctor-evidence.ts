@@ -25,8 +25,12 @@ export function captureEvidenceFrame(
 ): string | undefined {
   if (!videoEl?.videoWidth) return undefined;
   try {
-    const w = videoEl.videoWidth;
-    const h = videoEl.videoHeight;
+    const srcW = videoEl.videoWidth;
+    const srcH = videoEl.videoHeight;
+    const maxW = 640;
+    const scale = srcW > maxW ? maxW / srcW : 1;
+    const w = Math.round(srcW * scale);
+    const h = Math.round(srcH * scale);
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
@@ -36,9 +40,13 @@ export function captureEvidenceFrame(
     ctx.drawImage(videoEl, 0, 0, w, h);
 
     for (const box of boxes) {
+      const bx = box.x * scale;
+      const by = box.y * scale;
+      const bw = box.w * scale;
+      const bh = box.h * scale;
       ctx.strokeStyle = box.label === 'face' ? '#22c55e' : '#ef4444';
       ctx.lineWidth = 3;
-      ctx.strokeRect(box.x, box.y, box.w, box.h);
+      ctx.strokeRect(bx, by, bw, bh);
 
       const label = box.confidence != null
         ? `${box.label} ${Math.round(box.confidence * 100)}%`
@@ -46,9 +54,9 @@ export function captureEvidenceFrame(
       ctx.font = 'bold 14px system-ui,sans-serif';
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = box.label === 'face' ? '#22c55e' : '#ef4444';
-      ctx.fillRect(box.x, Math.max(0, box.y - 22), tw + 10, 22);
+      ctx.fillRect(bx, Math.max(0, by - 22), tw + 10, 22);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(label, box.x + 5, Math.max(16, box.y - 6));
+      ctx.fillText(label, bx + 5, Math.max(16, by - 6));
     }
 
     if (banner) {
@@ -67,7 +75,7 @@ export function captureEvidenceFrame(
     ctx.font = '12px system-ui,sans-serif';
     ctx.fillText(`${eventType || 'alert'} · ${ts}`, w - 182, 24);
 
-    return canvas.toDataURL('image/jpeg', 0.85);
+    return canvas.toDataURL('image/jpeg', 0.7);
   } catch {
     return undefined;
   }

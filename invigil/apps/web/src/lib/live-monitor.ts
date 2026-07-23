@@ -29,16 +29,19 @@ export class LiveMonitorPublisher {
   }
 
   stop() {
-    if (!this.running) return;
+    const wasRunning = this.running;
     this.running = false;
     if (this.timer) clearInterval(this.timer);
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.timer = null;
     this.heartbeat = null;
-    this.socket.emit('live:stream-stop', {
-      sessionId: this.sessionId,
-      attemptId: this.attemptId,
-    });
+    // Always notify invigilators so tiles clear even if publisher never fully started
+    if (wasRunning || this.attemptId) {
+      this.socket.emit('live:stream-stop', {
+        sessionId: this.sessionId,
+        attemptId: this.attemptId,
+      });
+    }
   }
 
   private announce() {

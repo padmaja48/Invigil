@@ -58,6 +58,16 @@ export default function ExamPage() {
   const livePublisherRef = useRef<LiveMonitorPublisher | null>(null);
   const webrtcPublisherRef = useRef<LiveWebRtcPublisher | null>(null);
   const resumeStartedRef = useRef(false);
+  const precheckStreamRef = useRef<MediaStream | null>(null);
+  const mediaReleasedRef = useRef(false);
+  const proctorActionHandlerRef = useRef<((ev: {
+    action: string;
+    message?: string;
+    reason?: string;
+    warningsUsed?: number;
+    warningsRemaining?: number;
+    autoSubmitted?: boolean;
+  }) => void) | null>(null);
 
   const [exam, setExam] = useState<ExamStart | null>(null);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
@@ -86,16 +96,22 @@ export default function ExamPage() {
   const examLocked = examPaused || examDisqualified;
 
   const releaseAllMedia = useCallback(() => {
+    if (mediaReleasedRef.current && !proctorRef.current) return;
+    mediaReleasedRef.current = true;
     livePublisherRef.current?.stop();
+    livePublisherRef.current = null;
     webrtcPublisherRef.current?.stop();
+    webrtcPublisherRef.current = null;
     proctorRef.current?.stop();
+    proctorRef.current = null;
     releaseExamMedia({
       videoEl: videoRef.current,
       precheckVideoEl: precheckVideoRef.current,
-      precheckStream,
+      precheckStream: precheckStreamRef.current,
     });
+    precheckStreamRef.current = null;
     setPrecheckStream(null);
-  }, [precheckStream]);
+  }, []);
 
   const showAutoSubmitNotice = useCallback((reason: string) => {
     if (autoSubmittingRef.current) return;
@@ -151,39 +167,106 @@ export default function ExamPage() {
     if (action === 'auto_submit') {
       showAutoSubmitNotice(ev.reason || ev.message || 'Your exam was automatically submitted by the invigilator.');
     }
-  }, [showAutoSubmitNotice, releaseAllMedia]);
+  }, [showAutoSubmitNotice, releaseAllMedia, router]);
+
+  proctorActionHandlerRef.current = handleProctorAction;
 
   const startExam = useCallback(async () => {
     if (!token) return;
     setLoading(true);
     try {
       await document.documentElement.requestFullscreen().catch(() => {});
-      precheckStream?.getTracks().forEach((track) => track.stop());
+      precheckStreamRef.current?.getTracks().forEach((track) => track.stop());
+      precheckStreamRef.current = null;
       setPrecheckStream(null);
       const data = await api.startAttempt(token, sessionId);
+      mediaReleasedRef.current = false;
       setExam(data);
       setAnswers(data.savedAnswers || {});
       setAttemptStatus(data.status || 'IN_PROGRESS');
       if (data.status === 'PAUSED') {
         setControlNotice({ kind: 'pause' });
       }
-      const engine = new ProctorEngine(data.attemptId, token, {
-        level: data.proctoringLevel,
+    } catch (e) {
+      alert(e instanceof Error ? e.message : 'Failed to start');
+      router.push('/dashboard/candidate');
+    } finally {
+      setLoading(false);
+    }
+  }, [token, sessionId, router]);
+
+  /** After exam UI mounts (video element exists), start proctor + live publishers. */
+  useEffect(() => {
+    if (!exam || !token || !sessionId) return;
+    let cancelled = false;
+
+    (async () => {
+      // Wait for React to paint the exam <video> after setExam
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      if (cancelled) return;
+
+      let video = videoRef.current;
+      for (let i = 0; i < 20 && !video; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        video = videoRef.current;
+      }
+      if (cancelled) return;
+
+      // Tear down any prior engine before starting fresh
+      livePublisherRef.current?.stop();
+      webrtcPublisherRef.current?.stop();
+      proctorRef.current?.stop();
+      livePublisherRef.current = null;
+      webrtcPublisherRef.current = null;
+      proctorRef.current = null;
+
+      const engine = new ProctorEngine(exam.attemptId, token, {
+        level: exam.proctoringLevel,
         onNudge: (_, msg) => setNudge(msg),
         onFlag: () => {},
       });
+      if (cancelled) {
+        engine.stop();
+        return;
+      }
       proctorRef.current = engine;
-      await engine.start(videoRef.current || undefined);
+      mediaReleasedRef.current = false;
+      await engine.start(video || undefined);
+      if (cancelled) {
+        engine.stop();
+        proctorRef.current = null;
+        return;
+      }
+      if (videoRef.current) {
+        await engine.attachVideo(videoRef.current);
+      }
+
       const socket = getSocket(token);
       joinSession(token, sessionId);
-      joinAttempt(token, data.attemptId);
-      if (data.proctoringLevel !== 'low') {
-        livePublisherRef.current?.stop();
-        webrtcPublisherRef.current?.stop();
+      joinAttempt(token, exam.attemptId);
+
+      const onAction = (ev: Parameters<NonNullable<typeof proctorActionHandlerRef.current>>[0]) => {
+        proctorActionHandlerRef.current?.(ev);
+      };
+      const onAttemptUpdated = (ev: { attemptId: string; status: string }) => {
+        if (ev.attemptId !== exam.attemptId) return;
+        if (['SUBMITTED', 'DISQUALIFIED', 'TERMINATED'].includes(ev.status)) {
+          setAttemptStatus(ev.status);
+          releaseAllMedia();
+        }
+      };
+      socket.off('proctor:action');
+      socket.off('attempt:updated');
+      socket.on('proctor:action', onAction);
+      socket.on('attempt:updated', onAttemptUpdated);
+
+      if (exam.proctoringLevel !== 'low') {
         livePublisherRef.current = new LiveMonitorPublisher(
           socket,
           sessionId,
-          data.attemptId,
+          exam.attemptId,
           user?.name || user?.email || 'Candidate',
           () => videoRef.current,
         );
@@ -191,19 +274,30 @@ export default function ExamPage() {
         webrtcPublisherRef.current = new LiveWebRtcPublisher(
           socket,
           sessionId,
-          data.attemptId,
-          () => (videoRef.current?.srcObject as MediaStream | null) || null,
+          exam.attemptId,
+          () => engine.getStream() || (videoRef.current?.srcObject as MediaStream | null) || null,
         );
         webrtcPublisherRef.current.start();
       }
-      socket.on('proctor:action', handleProctorAction);
-    } catch (e) {
-      alert(e instanceof Error ? e.message : 'Failed to start');
-      router.push('/dashboard/candidate');
-    } finally {
-      setLoading(false);
-    }
-  }, [token, sessionId, router, precheckStream, user?.name, user?.email, handleProctorAction]);
+    })().catch((e) => {
+      console.error('Proctor bootstrap failed', e);
+    });
+
+    return () => {
+      cancelled = true;
+      if (token) {
+        const socket = getSocket(token);
+        socket.off('proctor:action');
+        socket.off('attempt:updated');
+      }
+      livePublisherRef.current?.stop();
+      webrtcPublisherRef.current?.stop();
+      proctorRef.current?.stop();
+      livePublisherRef.current = null;
+      webrtcPublisherRef.current = null;
+      proctorRef.current = null;
+    };
+  }, [exam?.attemptId, exam?.proctoringLevel, token, sessionId, user?.name, user?.email, releaseAllMedia, exam]);
 
   useEffect(() => {
     if (!user) router.replace('/login');
@@ -251,6 +345,7 @@ export default function ExamPage() {
           return;
         }
         setPrecheckStream(stream);
+        precheckStreamRef.current = stream;
         if (precheckVideoRef.current) {
           precheckVideoRef.current.srcObject = stream;
           void precheckVideoRef.current.play();
@@ -300,10 +395,27 @@ export default function ExamPage() {
   }, []);
 
   useEffect(() => {
-    if (!exam?.endsAt) return;
+    if (!exam?.endsAt || !token || examLocked) return;
     const tick = () => {
       const ms = new Date(exam.endsAt).getTime() - Date.now();
-      if (ms <= 0) { setTimeLeft('00:00'); return; }
+      if (ms <= 0) {
+        setTimeLeft('00:00');
+        if (!autoSubmittingRef.current) {
+          autoSubmittingRef.current = true;
+          void (async () => {
+            try {
+              await api.saveAnswers(token, exam.attemptId, answers);
+              await api.submit(token, exam.attemptId);
+            } catch {
+              /* best-effort submit on timeout */
+            } finally {
+              releaseAllMedia();
+              router.push('/dashboard/candidate/results');
+            }
+          })();
+        }
+        return;
+      }
       const m = Math.floor(ms / 60000);
       const s = Math.floor((ms % 60000) / 1000);
       setTimeLeft(`${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`);
@@ -311,7 +423,7 @@ export default function ExamPage() {
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [exam?.endsAt]);
+  }, [exam?.endsAt, exam?.attemptId, exam, token, examLocked, answers, releaseAllMedia, router]);
 
   useEffect(() => {
     if (!exam || !token || examLocked) return;
@@ -327,6 +439,21 @@ export default function ExamPage() {
   useEffect(() => () => {
     releaseAllMedia();
   }, [releaseAllMedia]);
+
+  async function handleSubmit() {
+    if (!exam || !token || examLocked) return;
+    setSubmitting(true);
+    try {
+      await api.saveAnswers(token, exam.attemptId, answers);
+      await api.submit(token, exam.attemptId);
+      router.push('/dashboard/candidate/results');
+    } catch (e) {
+      alert(e instanceof Error ? e.message : 'Submit failed');
+    } finally {
+      releaseAllMedia();
+      setSubmitting(false);
+    }
+  }
 
   function captureFrame() {
     const video = precheckVideoRef.current;
@@ -419,21 +546,6 @@ export default function ExamPage() {
     } finally {
       setPrecheckBusy(false);
       setLoading(false);
-    }
-  }
-
-  async function handleSubmit() {
-    if (!exam || !token || examLocked) return;
-    setSubmitting(true);
-    try {
-      await api.saveAnswers(token, exam.attemptId, answers);
-      await api.submit(token, exam.attemptId);
-      releaseAllMedia();
-      router.push('/dashboard/candidate/results');
-    } catch (e) {
-      alert(e instanceof Error ? e.message : 'Submit failed');
-    } finally {
-      setSubmitting(false);
     }
   }
 
